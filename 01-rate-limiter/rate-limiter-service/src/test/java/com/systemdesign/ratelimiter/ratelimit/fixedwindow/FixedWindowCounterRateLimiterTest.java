@@ -2,14 +2,13 @@ package com.systemdesign.ratelimiter.ratelimit.fixedwindow;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
+import com.systemdesign.ratelimiter.ratelimit.MutableClock;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -127,16 +126,5 @@ class FixedWindowCounterRateLimiterTest {
         for (int i = 0; i < n; i++) {
             assertTrue(call().allowed());
         }
-    }
-
-    private static final class MutableClock extends Clock {
-        private volatile Instant now;
-
-        MutableClock(Instant now) { this.now = now; }
-        void set(Instant now) { this.now = now; }
-
-        @Override public Instant instant() { return now; }
-        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
-        @Override public Clock withZone(ZoneId zone) { return this; }
     }
 }

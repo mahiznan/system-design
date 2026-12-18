@@ -3,7 +3,7 @@ server:
 
 ratelimiter:
   # fixed-window | sliding-window-log | sliding-window-counter | token-bucket | leaky-bucket
-  algorithm: fixed-window
+  algorithm: token-bucket
   api-keys-config-path: config/api-keys.yaml
   backend-base-url: http://localhost:8081
 
