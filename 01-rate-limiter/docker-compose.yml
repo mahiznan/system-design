@@ -6,7 +6,8 @@ services:
       - "8080:8080"
     environment:
       RATELIMITER_BACKEND_BASE_URL: http://echo-backend:8081
-      RATELIMITER_API_KEYS_CONFIG_PATH: /config/api-keys.yaml
+      RATELIMITER_API_KEYS_CONFIG_PATH: /config/${API_KEYS_FILE:-api-keys.yaml}
+      RATELIMITER_ALGORITHM: ${RATELIMITER_ALGORITHM:-token-bucket}
     volumes:
       - ./rate-limiter-service/config:/config
     depends_on:
