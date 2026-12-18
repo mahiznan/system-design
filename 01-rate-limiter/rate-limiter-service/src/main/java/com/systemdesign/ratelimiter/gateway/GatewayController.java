@@ -21,6 +21,7 @@ import org.springframework.web.client.RestClient;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -33,6 +34,9 @@ import java.util.Set;
 public class GatewayController {
 
     private static final Set<String> SKIP_REQUEST_HEADERS = Set.of("host", "content-length", "connection");
+    // Framing and connection headers describe the backend hop; Tomcat sets its own for the client hop.
+    private static final List<String> SKIP_RESPONSE_HEADERS =
+            List.of("Transfer-Encoding", "Content-Length", "Connection", "Keep-Alive");
 
     private final ApiKeyRegistry apiKeyRegistry;
     private final RateLimiter rateLimiter;
@@ -87,6 +91,7 @@ public class GatewayController {
 
         HttpHeaders responseHeaders = new HttpHeaders();
         responseHeaders.addAll(backendResponse.getHeaders());
+        SKIP_RESPONSE_HEADERS.forEach(responseHeaders::remove);
         responseHeaders.addAll(rateLimitHeaders);
 
         return ResponseEntity.status(backendResponse.getStatusCode()).headers(responseHeaders).body(backendResponse.getBody());
