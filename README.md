@@ -86,6 +86,11 @@ NN-problem-slug/
 ├── DESIGN.md              # Written AFTER PROBLEM.md is confirmed. Capacity estimate,
 │                           # architecture, API/data contracts, tradeoffs considered,
 │                           # failure modes, and a retro checklist filled in at the end.
+├── SOLUTION.md             # Written LAST, when the problem is done. The clean, final,
+│                           # self-contained solution: architecture, key code snippets,
+│                           # every resource/throughput assumption with the arithmetic shown,
+│                           # each candidate approach with pros/cons backed by measured data,
+│                           # test/load/chaos results, and how to reproduce them.
 ├── docker-compose.yml      # Full local topology: app + datastores + observability
 ├── build-local.sh          # Builds the app (Maven/Gradle) and any Docker images
 ├── run-local.sh             # Brings the stack up, seeds data, prints endpoints/ports
@@ -128,7 +133,28 @@ NN-problem-slug/
     - Could this handle 10x the traffic? What breaks first?
     - How would you shard, replicate, or cache this further?
     - What did the chaos test reveal that the design didn't anticipate?
-11. Check it off below. Move to the next problem.
+11. Write **`SOLUTION.md`** — the final, clean write-up of what was actually built.
+    `DESIGN.md` is the plan and the reasoning *before* building; `SOLUTION.md` is the
+    result *after*, and it must stand on its own for someone who has not read the
+    rest. It contains, in this order:
+    - **Summary and status** — what was built, headline numbers, what is still open.
+    - **Architecture** — the request flow, the seam(s) that make parts swappable, and
+      the important code snippets (verbatim from the repo, trimmed to the core).
+    - **Resource and throughput calculations** — every assumption stated, every
+      figure derived step by step (rps per key/tier, accepted vs rejected traffic,
+      CPU per request, memory per key, concurrency via Little's law, container
+      sizing), clearly marking what is *derived* and what is *measured*.
+    - **Alternatives compared** — every approach considered (e.g. each algorithm):
+      how it works, pros, cons, and the measured data that backs each claim, then
+      a recommendation.
+    - **Measurement method and results** — rig, warm-up, what was held constant,
+      raw tables, and the caveats (noise, confounders, what was not measured).
+    - **Correctness evidence** — what the tests pin, and bugs found along the way.
+    - **Known limitations** and how to reproduce every number.
+    A claim without a number, or a number without its derivation or measurement
+    method, does not belong in `SOLUTION.md`. Where a problem has phases, the
+    document is written for the phases completed and says plainly which are pending.
+12. Check it off below. Move to the next problem.
 
 ---
 
@@ -170,8 +196,8 @@ NN-problem-slug/
 
 #### 01 — Rate Limiter
 Build a rate limiter as a standalone service, single node, in-memory first, then
-Redis-backed. Implement and compare token bucket, leaky bucket, fixed window, and
-sliding-window-log algorithms head-to-head under the same load test.
+Redis-backed. Implement and compare fixed window, sliding window log, sliding window
+counter, token bucket, and leaky bucket head-to-head under the same load test.
 **Core concepts:** algorithmic tradeoffs (memory vs precision vs burst tolerance),
 Redis atomic operations (Lua scripts / `INCR`+`EXPIRE`), clock skew.
 **Prerequisites:** none.
