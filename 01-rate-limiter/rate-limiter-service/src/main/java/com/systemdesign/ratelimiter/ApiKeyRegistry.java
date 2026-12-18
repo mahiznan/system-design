@@ -3,6 +3,7 @@ package com.systemdesign.ratelimiter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.yaml.snakeyaml.Yaml;
 
@@ -23,7 +24,8 @@ import java.util.Optional;
  * via a filesystem watch on a virtual thread. Phase 2 replaces this with Redis.
  */
 @Component
-public class ApiKeyRegistry {
+@ConditionalOnProperty(name = "ratelimiter.store", havingValue = "memory", matchIfMissing = true)
+public class ApiKeyRegistry implements TierLookup {
 
     private static final Logger log = LoggerFactory.getLogger(ApiKeyRegistry.class);
 
@@ -36,6 +38,7 @@ public class ApiKeyRegistry {
         startWatching();
     }
 
+    @Override
     public Optional<Tier> tierFor(String apiKey) {
         return Optional.ofNullable(keyToTier.get(apiKey));
     }
@@ -79,22 +82,9 @@ public class ApiKeyRegistry {
                 throw new IllegalArgumentException("API key " + entry.getKey()
                         + " is not a string; quote it in the YAML");
             }
-            if (!(entry.getValue() instanceof String tierName)) {
-                throw new IllegalArgumentException("entry " + masked(key) + " needs a tier name, found "
-                        + entry.getValue());
-            }
-            try {
-                parsed.put(key, Tier.valueOf(tierName.trim().toUpperCase()));
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("entry " + masked(key) + " has unknown tier '"
-                        + tierName + "' (expected FREE, STANDARD or PREMIUM)");
-            }
+            parsed.put(key, TierNames.parse(key, entry.getValue()));
         }
         return parsed;
-    }
-
-    private static String masked(String key) {
-        return key.length() <= 4 ? "****" : key.substring(0, 4) + "...";
     }
 
     private void startWatching() {

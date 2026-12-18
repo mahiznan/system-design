@@ -83,6 +83,20 @@ load balancer, sharing counter state via Redis instead of each holding its own
 in-memory map; key→tier mapping also moves from the file into Redis (FR7 phase 2).
 To be detailed here once phase 1 is implemented, load-tested, and chaos-tested.
 
+**Phase 2** (built 2026-12-18; measured in `SOLUTION.md` §10):
+
+```
+client --> nginx (round-robin, 2 workers) --> rate-limiter-service x N --> echo-backend
+                                                      |   (one EVALSHA per decision)
+                                                      v
+                                                    Redis  (counters + key->tier hash)
+```
+
+- Counters and the key→tier mapping live in Redis; each gateway keeps a local snapshot of the
+  mapping refreshed by pub/sub (`rl:tiers:changed`) plus a 30 s resync.
+- One atomic Lua script per algorithm; time is Redis `TIME`.
+- Redis down: interim policy is fail open (see §6).
+
 ## 3. API Contracts
 
 **Phase 1** (confirmed 2026-08-10):
@@ -126,8 +140,20 @@ To be detailed here once phase 1 is implemented, load-tested, and chaos-tested.
   a scaffolding detail; the `ConcurrentHashMap`-keyed-by-API-key shape used in the
   section 1 capacity estimate was for sizing purposes only, not a binding
   implementation constraint.
-- Phase 2 data model (Redis key shapes, TTLs) — to be detailed once phase 1 is
-  built and phase 2 starts.
+**Phase 2** (Redis):
+
+| Key | Type | Content | TTL |
+|---|---|---|---|
+| `rl:fixed-window:<apiKey>` | hash | `start`, `count` | 120 s |
+| `rl:token-bucket:<apiKey>` | hash | `units`, `last` | 120 s |
+| `rl:leaky-bucket:<apiKey>` | hash | `level`, `last` | 120 s |
+| `rl:sliding-window-counter:<apiKey>` | hash | `start`, `current`, `previous`, `last` | 180 s |
+| `rl:sliding-window-log:<apiKey>` | sorted set | member `<ms>-<n>`, score = request time in ms | 120 s |
+| `rl:tiers` | hash | apiKey → `FREE`/`STANDARD`/`PREMIUM` | none (seeded by `redis/seed-tiers.sh`) |
+| `rl:tiers:changed` | pub/sub channel | any message triggers a resync | |
+
+Measured Redis memory for the worst-case 762,000-request state: ~250–290 B/key for the hash
+algorithms, 76.5 MB for the sliding window log (§1 estimated 68.6 MB). Details: `SOLUTION.md` §10.6.
 
 ## 5. Algorithm Tradeoffs
 
@@ -148,6 +174,20 @@ What breaks and how, specifically for phase 2 (Redis-backed, multi-instance):
 - Clock skew across instances for window-boundary algorithms
 - Config file watcher missing an update / Redis key→tier lookup failing
 -->
+
+**Redis unavailable (decided 2026-12-18; full detail in
+`docs/superpowers/specs/2026-12-18-redis-multi-instance-design.md` §7):**
+
+- *Built first (interim):* **fail open.** A Redis error or timeout allows the request, is logged,
+  and increments `ratelimiter.redis.errors`; commands have a short timeout so a dead Redis cannot
+  stall gateway threads. Each instance keeps a local snapshot of the key→tier mapping, so it can
+  still authenticate keys and resolve tiers during the outage.
+- *Intended, documented but deliberately NOT built yet:* **pod-level counting.** When Redis is
+  unreachable, each instance falls back to its own in-memory limiter (the Phase 1 implementation
+  of the same algorithm) using the cached tier. The effective limit becomes up to N× the intended
+  one across N instances: degraded but bounded, unlike fail-open. Open questions for when it is
+  built: dividing the limit by the instance count, switching back and reconciling counters, and
+  flapping when Redis is intermittently slow.
 
 ## 7. Retro Checklist
 

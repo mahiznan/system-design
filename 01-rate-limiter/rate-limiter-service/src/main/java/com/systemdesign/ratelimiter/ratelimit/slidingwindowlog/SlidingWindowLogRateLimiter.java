@@ -2,8 +2,8 @@ package com.systemdesign.ratelimiter.ratelimit.slidingwindowlog;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
+import com.systemdesign.ratelimiter.ratelimit.ConditionalOnLimiter;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * not make its own log grow.
  */
 @Component
-@ConditionalOnProperty(name = "ratelimiter.algorithm", havingValue = "sliding-window-log")
+@ConditionalOnLimiter(store = "memory", algorithm = "sliding-window-log")
 public class SlidingWindowLogRateLimiter implements RateLimiter {
 
     private static final long WINDOW_MILLIS = 60_000;

@@ -25,14 +25,18 @@ Token Bucket, Leaky Bucket.
 | NFR2: decision p99 < 5 ms | **Met** (server-side p99 ≤ 1 ms in every Docker run; isolated p99 in nanoseconds–microseconds) | §6.2, §6.4 |
 | FR9: five algorithms, same load | **Done**; isolated benchmark + memory test for all five, Docker capacity run for all five | §5, §6 |
 | NFR5: Prometheus + Grafana | Done, with one cardinality caveat | §7 |
-| NFR3/FR7 phase 2: Redis | **Not started** | §10 |
+| NFR1/NFR2 in Redis mode, 3 instances | **Partly met**: 4,520–4,940 of 5,000 req/s served; decision p99 < 5 ms in 2 of 7 runs at 5,000/s and at 2,000/s (the tail is JVM-pause noise on a shared laptop); 0 failed requests | §10.7 |
+| NFR3/FR7 phase 2: Redis, multi-instance | **Built and measured** (pod-level fallback not built) | §10 |
 
 **Headline findings**
 1. The algorithm is not the performance bottleneck: one decision costs ~0.04–0.06 µs, the gateway
    spends ~250–340 µs of CPU per proxied request. The algorithm is ~0.02% of the cost (§4.3).
 2. The algorithms differ in **behaviour and memory**, not speed (§5): boundary burst, accuracy,
    and per-key state from 16 bytes to ~6.5 KB.
-3. A cold JVM at 1 CPU sustained ~1,065 req/s; the same JVM warm sustained ~4,256. Benchmarking a
+3. With Redis the limit is truly shared (60 accepted of 400 across 3 instances, against 180 in
+   memory); one decision costs ~0.5–1 ms at the median and the Redis script itself 24–36 µs (§10).
+   Seven of the problems in Phase 2 were found only by measuring, not by tests (§10.8).
+4. A cold JVM at 1 CPU sustained ~1,065 req/s; the same JVM warm sustained ~4,256. Benchmarking a
    freshly started container measures JIT warm-up, not the system (§6.4).
 
 ---
@@ -546,8 +550,8 @@ errors) before implementing was the working method.
 3. `RestClient.uri(String)` double-encodes the request URL.
 4. Raw API keys are a Prometheus label (§7).
 5. Container memory sits at ~480–500 MiB of 512 MiB; the margin is thin.
-6. State maps never evict. Safe today because unknown keys get `401` before the limiter; it must be
-   addressed (eviction through `compute` to avoid losing counts) in phase 2.
+6. State maps never evict (in-memory store only). Safe today because unknown keys get `401` before
+   the limiter. The Redis store has TTLs (§10.3).
 7. The CPU split inside the gateway's ~250–340 µs per request has not been profiled (a JFR profile
    was planned).
 8. `.idea/misc.xml` references a `homebrew-24` JDK.
@@ -555,12 +559,255 @@ errors) before implementing was the working method.
 
 ---
 
-## 10. Phase 2 — pending
+## 10. Phase 2 — Redis, multiple instances
 
-Redis-backed shared counters across multiple instances (each algorithm as an atomic Lua script),
-the key→tier mapping in a Redis hash (FR7 phase 2), a multi-instance Compose topology, a Redis
-failure policy (fail open vs closed), clock skew handling (Redis `TIME`), and the chaos test.
-This section and the failure-modes analysis will be written when phase 2 is complete.
+**Status:** built and measured on the rig in §6.1: one laptop, whose Docker VM has 10 CPUs shared by
+every container (3 gateways, nginx, backend, Redis, Prometheus, Grafana); k6 runs on the host. **Not built:** the
+pod-level fallback when Redis is down (documented in `DESIGN.md` §6; the interim policy is fail open).
+
+### 10.1 Why Redis at all (measured)
+
+Three in-memory instances behind nginx, one FREE key (limit 60/min), 400 requests:
+
+| Counters | Accepted | Why |
+|---|---|---|
+| per instance, in memory | **180** (3 × 60) | each instance counts only what it saw |
+| shared in Redis | **60** (all five algorithms) | one atomic decision per request |
+
+Sticky routing would also give 60, but only until an instance dies (its keys re-route and restart
+at zero) and it needs a stateful load balancer. Redis keeps the instances stateless.
+
+### 10.2 Topology
+
+```
+k6 ──> nginx (2 workers, round-robin, 1 s connect timeout, retries 3)
+          ├─> rate-limiter-service ×N (2 CPU, 1 GiB, G1) ─┬─> echo-backend
+          │                                              └─> Redis 7 (no persistence)
+          └─ Prometheus finds the N instances by DNS (dns_sd_configs, refresh 5 s)
+```
+
+* `REPLICAS=N docker compose up -d` scales the gateways; nginx re-resolves the name every 5 s.
+* Redis holds two kinds of data: counters `rl:<algorithm>:<apiKey>` (TTL 120 s, 180 s for
+  Sliding Window Counter) and the mapping hash `rl:tiers` with pub/sub channel `rl:tiers:changed`.
+* Selection: `ratelimiter.store=memory|redis` and `ratelimiter.algorithm=<name>`, both matched by
+  `@ConditionalOnLimiter(store, algorithm)`.
+
+### 10.3 One atomic Lua script per decision
+
+Every decision is one `EVALSHA`, one round trip, atomic because Redis runs scripts on a single
+thread. A client-side read-modify-write would race across instances; a `WATCH/MULTI` retry loop
+needs ≥2 round trips and retries under contention (not measured here; the argument is structural).
+
+```lua
+-- fixed-window.lua (complete; the other four follow the same shape)
+local limit = tonumber(ARGV[1]); local ttl = tonumber(ARGV[2]); local now = tonumber(ARGV[3])
+if now == nil then local t = redis.call('TIME'); now = t[1]*1000 + math.floor(t[2]/1000) end
+local WINDOW = 60000
+local currentStart = now - (now % WINDOW)
+local state = redis.call('HMGET', KEYS[1], 'start', 'count')
+local start = tonumber(state[1]) or 0; local count = tonumber(state[2]) or 0
+if currentStart > start then start = currentStart; count = 0 end
+local allowed = count < limit
+if allowed then count = count + 1 end
+redis.call('HSET', KEYS[1], 'start', start, 'count', count)
+redis.call('PEXPIRE', KEYS[1], ttl)
+...
+return {allowed and 1 or 0, limit, remaining, math.floor(windowEnd / 1000), retryAfter}
+```
+
+* **Time comes from Redis `TIME`**, so instances with skewed clocks agree on the window. `ARGV[3]`
+  is a test seam only; production never passes it.
+* The arithmetic is the Phase 1 integer arithmetic ported line for line. Lua numbers are doubles,
+  exact for integers below 2^53; the largest value is `limit × 60,000 × 60,000 ≈ 2.2·10^13`.
+* **State and TTL:**
+
+| Algorithm | Redis type | Fields / members | TTL | Why that TTL |
+|---|---|---|---|---|
+| Fixed Window | hash | `start`, `count` | 120 s | an expired key = a fresh window |
+| Token Bucket | hash | `units`, `last` | 120 s | idle for 60 s = full bucket = never seen |
+| Leaky Bucket | hash | `level`, `last` | 120 s | idle for 60 s = empty = never seen |
+| Sliding Window Counter | hash | `start`, `current`, `previous`, `last` | 180 s | a count still weighs for up to 120 s |
+| Sliding Window Log | sorted set | member `<ms>-<size>`, score = ms | 120 s | entries live 60 s |
+
+TTL also fixes Phase 1's never-evicting maps (§9 item 6) on the Redis side.
+
+### 10.4 Key→tier mapping (FR7, phase 2) — approach C
+
+Alternatives considered:
+
+| | Lookup | Redis down | Change latency | Verdict |
+|---|---|---|---|---|
+| A. read `rl:tiers` per request | +1 round trip every request | cannot authenticate: **outage** | immediate | rejected: doubles Redis load |
+| B. local cache with TTL | cache hit free | stale until TTL | up to TTL | acceptable, but slow change |
+| **C. local snapshot + pub/sub + 30 s resync** | in-memory map | keeps serving the snapshot | pub/sub: ~immediate; missed message: ≤30 s | **chosen** |
+
+Measured: `redis/set-tier.sh key-free-1 PREMIUM` changed the limit header (60 → 6,000) on every
+instance within 1 s. Resync is all-or-nothing (one bad entry keeps the old snapshot).
+
+**Found by the restart chaos test, fixed:** a Redis that restarts without persistence returns an
+*empty* `rl:tiers`. The first version accepted that as "no keys", so every request got `401` until
+someone reseeded: the counters failed open but the mapping failed closed, so losing Redis was a
+full outage. An emptied hash is now treated as data loss and the previous snapshot is kept
+(`RedisTierLookupTest.aHashThatBecomesEmptyIsTreatedAsLostDataAndTheSnapshotIsKept`).
+
+### 10.5 Correctness evidence
+
+* **Equivalence:** a shared contract test drives each Redis limiter and its Phase 1 twin with the
+  same 20,000 random steps (6 keys, random tiers, random time gaps) and requires identical
+  `Decision`s. A second test alternates two Redis-backed instances over one Redis against one
+  in-memory limiter: identical again.
+* **Atomicity:** 16 threads × 2,000 calls × 20 rounds on one frozen-time key accept exactly 60.
+* **The test can fail:** changing `count < limit` to `count <= limit` in the Fixed Window script
+  failed 4 of 7 tests (61 accepted instead of 60; divergence at step 2,082).
+* **End to end:** 3 instances behind nginx, one FREE key, 400 requests → exactly 60 `200`s, for
+  every algorithm.
+* **A bug only the real application showed:** Spring Boot's own `RedisMessageListenerContainer`
+  clashed with mine (two beans, ambiguous injection), so every instance failed to start. The
+  narrower wiring tests built their own contexts and could not see it; `RedisModeApplicationTest`
+  boots the real app in Redis mode and now pins it.
+
+### 10.6 Memory in Redis (measured vs §4.5 estimate)
+
+Worst case from DESIGN.md §1: 1,000 keys each at their limit (700 FREE, 200 STANDARD, 100
+PREMIUM) = 762,000 accepted requests held at one instant (`RedisMemoryTest`, `INFO memory`).
+
+| Algorithm | `used_memory` delta, 1,000 keys | per key | `MEMORY USAGE` FREE / STANDARD / PREMIUM |
+|---|---|---|---|
+| Fixed Window | 246 KB | ~252 B | 104 / 112 / 112 B |
+| Token Bucket | 239 KB | ~245 B | 96 / 104 / 104 B |
+| Leaky Bucket | 247 KB | ~253 B | 104 / 112 / 112 B |
+| Sliding Window Counter | 282 KB | ~290 B | 144 / 144 / 160 B |
+| **Sliding Window Log** | **76.5 MB** | **~78 KB** | 1.9 KB / 71.7 KB / **632.8 KB** |
+
+The O(1) algorithms cost ~250–290 B/key, so the whole 1,000-key set fits in a quarter of a
+megabyte. The Log's DESIGN.md §1 estimate was ~68.6 MB; measured is 76.5 MB, **+11 %**. One
+PREMIUM key costs 633 KB in the Log, and that is the price of its exactness.
+
+### 10.7 Load: 5,000 req/s, 3 instances (measured)
+
+**Setup.** k6 `capacity.js`: 1,000 keys (700/200/100), uniform; ramp 15 s, warm-up 45 s, steady
+60 s. Every number below is read over the **last 45 s of the steady stage**. Final stack: 3
+gateways × 2.0 CPU / 1 GiB (G1 GC), nginx 2 workers / 2 CPU, echo-backend 1 CPU / 512 MiB, Redis
+1 CPU. `decisions/s` is the gateways' own counter, so it counts only requests that reached them.
+
+| Algorithm | decisions/s (of 5,000) | decision p50 | decision p99 | decision mean | Redis `evalsha` µs/call | Redis errors in steady 45 s | k6 dropped |
+|---|---|---|---|---|---|---|---|
+| Fixed Window (run 1) | 4,523 | 0.95 ms | **189 ms** | 13.3 ms | 26.3 | **3,394** | 36,244 |
+| Fixed Window (run 2) | 4,753 | 0.65 ms | 11.0 ms | 1.10 ms | 24.2 | 0 | 4,572 |
+| Token Bucket (run 1) | 4,940 | 0.92 ms | 64.5 ms | 3.57 ms | 27.9 | 522 | 49,246 |
+| Token Bucket (run 2) | 4,680 | 0.60 ms | 9.0 ms | 1.00 ms | 26.1 | 72 | 6,849 |
+| Leaky Bucket | 4,725 | 0.56 ms | 3.5 ms | 0.65 ms | 25.7 | 0 | 2,819 |
+| Sliding Window Counter | 4,773 | 0.71 ms | 11.2 ms | 1.27 ms | 28.0 | 0 | 7,668 |
+| Sliding Window Log | 4,684 | 0.55 ms | **2.9 ms** | 0.59 ms | **35.7** | 0 | 2,747 |
+| *Token Bucket at 2,000 req/s* | *1,917* | *0.51 ms* | *1.3 ms* | *0.36 ms* | *30.5* | *0* | *8* |
+
+k6's end-to-end time (client → nginx → gateway → Redis → backend → back), whole 120 s including the
+cold-JVM ramp, so it **overstates** steady state: median 2.5–3.6 ms for every algorithm; mean
+14–42 ms; p95 59–250 ms.
+
+**What the numbers say:**
+
+1. **The Redis call is cheap and algorithm-independent.** Script time is 24–36 µs per call. The
+   Log is ~35 % slower (35.7 µs vs ~26 µs: sorted-set prune + insert) but still ~0.03 ms. At 4.7k
+   decisions/s Redis used 28–34 % of one core. Derived ceiling: 1 / 27 µs ≈ 37k scripts/s of pure
+   script time; measured CPU suggests ~12–15k/s including network I/O (extrapolated, not tested).
+2. **A decision costs ~0.5–1 ms at the median** (one local-network round trip plus the Spring/Tomcat
+   path), against 43–58 ns for the in-memory decision in §6.2. Redis added roughly 0.5 ms.
+3. **The tail is not the algorithm.** Fixed Window ran twice with p99 189 ms and 11 ms; Token
+   Bucket 64 ms and 9 ms. Same code, same stack. The same Token Bucket stack at 2,000 req/s has p99
+   1.3 ms and **zero** errors. The tail appears when the offered load nears what a laptop can
+   serve and then comes from JVM pauses: the worst steady-state GC pause was 0.08–0.28 s, and any
+   pause over the 50 ms Redis timeout fails every in-flight command on that instance open. Do not
+   rank the algorithms by the table's p99 column.
+4. **NFR1 (5,000 req/s) is not cleanly met on this rig.** The stack served 4,520–4,940
+   decisions/s (90–99 % of target) and k6 dropped 0.5–9 % of arrivals; every gateway ran at
+   130–140 % of its 2-CPU limit with nginx at ~80 % of a core. **NFR2 (p99 < 5 ms) held in 2 of the 7
+   runs at 5,000/s (Leaky Bucket, Sliding Window Log) and in the 2,000/s run.** Every dropped request is a *client-side* miss; no
+   request failed (k6 failure rate 0.000 in every run).
+5. **Fail-open has a visible price.** A run with 3,394 errors in the steady window let those ~3.4k
+   requests through unchecked (1.7 % of that window's ~204k decisions); `allowed/s` is inflated by
+   exactly that. This is the interim policy's cost, and why the pod-level fallback is on the list.
+
+### 10.8 What the measuring found (bugs and settings, in the order they were hit)
+
+None of these show up in a unit test; each took a run to find.
+
+| # | Symptom | Cause | Fix |
+|---|---|---|---|
+| 1 | 60 % of requests failed, 320k dropped, every service idle | nginx default `worker_connections 512` vs 1,500 client sockets; requests stalled to k6's 30 s timeout | `worker_connections 8192`, buffered access log |
+| 2 | nginx pinned at ~97 % with a 2-CPU limit | `worker_processes` defaults to 1: one process = one core | `worker_processes 2` |
+| 3 | 1,193 decisions/s, echo-backend at 99 % CPU, 255.9/256 MiB | backend heap pinned at its memory limit after 7 h uptime: GC thrash | 512 MiB, recreated |
+| 4 | Redis timeouts in bursts of 130–200/s, worst GC pause 276 ms | container < ~1.8 GB makes the JVM choose **SerialGC** with a ~128 MB heap | `JAVA_TOOL_OPTIONS=-XX:+UseG1GC -XX:MaxRAMPercentage=50 -XX:MaxGCPauseMillis=20`, 1 GiB |
+| 5 | killing one instance cut throughput by a third for the whole outage | a dead container's address goes silent, so nginx's default 60 s connect timeout parks each request sent to it | `proxy_connect_timeout 1s`, `proxy_next_upstream error timeout` (tries 3) |
+| 6 | Redis "restart" kept all data | the image's anonymous `/data` volume reloaded an old `dump.rdb` | `--save "" --appendonly no`, and `up -V` |
+| 7 | after Redis restart every key got `401` | empty mapping hash accepted as "no keys" | keep the snapshot when the hash empties (§10.4) |
+
+Items 1–3 are rig limits, not design limits: they are the load balancer and backend running out
+before the gateways did. Items 4 and 5 change the recommended deployment; 6 and 7 are behaviours.
+The G1 setting did not remove the tail (§10.7 point 3); it is a mitigation, not a cure.
+
+### 10.9 Chaos (measured, 2,000 req/s, Token Bucket, 3 instances)
+
+**Redis paused for 30 s under load** (`chaos/redis-down.sh`):
+
+| Time | decisions/s | Redis errors/s | decision p99 |
+|---|---|---|---|
+| before the pause | ~2,000 | 0 | 1.0 ms |
+| pause, first 10 s | 1,994 | 1,791 | 55.8 ms |
+| pause, next 20 s | ~1,993 | ~1,993 | ~55.7 ms |
+| first 10 s after unpause | 2,014 | 210 | 55.2 ms |
+| after | ~2,000 | 0 | 1.0 ms |
+
+Service continued: **0 failed requests** (k6 failure rate 0), every decision failed open, p99 sat at
+the 50 ms Redis timeout (+ ~5 ms), and recovery needed no gateway restart. **Cost: for those 30 s
+there was no rate limiting at all** (~60,000 unchecked requests at 2,000/s).
+
+**One of three instances killed under load** (`chaos/instance-down.sh`):
+
+| Nginx connect timeout | Throughput after the kill | k6 dropped | Failed rate |
+|---|---|---|---|
+| default (60 s) | fell to ~1,250/s and stayed there | 26,426 | 0.5 % |
+| 1 s + retry on another instance | held at ~2,000/s | 585 | 0.0 % |
+
+Both survivors then took equal traffic (17,984 / 18,113 requests in 25 s). The limit stayed shared
+through Redis: a fresh FREE key got 82 of 100 requests accepted. That is the 60 burst plus about
+one token per second refilled while the ~22 s loop ran (Token Bucket, §5.1), not a leak.
+
+**Redis restarted, no persistence** (`chaos/redis-restart.sh`): counters reset (NFR4, the accepted
+trade-off); the mapping hash vanishes; with the §10.4 fix requests keep returning `200`, and the
+reseed (or the next resync) restores the mapping.
+
+### 10.10 Choosing among the five on Redis
+
+| | Redis memory (worst case) | Script µs | Burst across a window boundary | Verdict |
+|---|---|---|---|---|
+| Fixed Window | 0.25 MB | 24–26 | up to 2N in ~1 ms | cheapest; only if the boundary burst is harmless |
+| Token Bucket | 0.24 MB | 26–28 | N burst + N refill (~2N per 60 s) | **default**: smooth, allows bursts by design |
+| Leaky Bucket | 0.25 MB | 26 | same as Token Bucket | same cost; reject-only meter; no reason to prefer it here |
+| Sliding Window Counter | 0.28 MB | 28 | ≤ ~1.5N | best accuracy per byte |
+| Sliding Window Log | **76.5 MB** | **36** | exactly N | exact, but ~300× the memory and the slowest script |
+
+With the table's caveat that latency percentiles at 5,000/s did not separate the algorithms
+(§10.7 point 3), the choice follows memory and semantics, as in Phase 1. **Recommendation
+unchanged: Token Bucket, with Sliding Window Counter when the 2N burst is unacceptable.** The Log
+is justified only when "exactly N in any 60 s" is a hard contract and the key set is small.
+
+### 10.11 Limitations and open items from Phase 2
+
+1. **Fail-open is the only Redis-down policy built.** 30 s of Redis downtime was 30 s without
+   limiting. Pod-level counting (bounded at N× the limit) is designed in `DESIGN.md` §6, not built.
+2. **Tail latency at 5,000 req/s on this rig is noisy** (p99 3–190 ms between identical runs). A
+   proper answer needs a quieter machine or separate hosts; one clean and one bad run per
+   configuration is all this report claims.
+3. **Per-instance CPU:** the gateways ran at 130–140 % of 2 CPUs at ~1,600 req/s each (about 0.85
+   CPU per 1,000 req/s). 2 CPUs is the smallest limit that carries the 5,000/s share with ~30 %
+   headroom; at 3 CPUs the numbers did not change (checked once), so the limit is not the
+   bottleneck at this load.
+4. **One Redis, no replication.** A node loss resets all counters (NFR4) and, until the reseed, only
+   the snapshot keeps keys alive. Redis Cluster / replicas are out of scope for this problem.
+5. A single Lettuce connection serves each gateway; at higher rates a pool may be needed (not
+   tested).
+6. The raw API key remains a Prometheus label (§7), and there is still no backend timeout (§9).
 
 ---
 
@@ -568,7 +815,7 @@ This section and the failure-modes analysis will be written when phase 2 is comp
 
 ```bash
 ./build-local.sh                      # jars + images (REQUIRED after adding an algorithm)
-mvn test                              # 82 tests (2 opt-in benchmark/memory tests skipped)
+mvn test                              # 158 tests (3 opt-in benchmark/memory tests skipped)
 
 # isolated decision benchmark / memory (algo = fixed-window | token-bucket | leaky-bucket |
 #                                       sliding-window-log | sliding-window-counter)
@@ -583,6 +830,16 @@ k6 run load-test/capacity.js          # measure the last 45 s of the steady stag
 # end-to-end demo
 ./run-local.sh
 http -p hb :8080/hello 'X-API-Key:key-free-1'
+```
+
+### Phase 2 (Redis, 3 instances)
+
+```bash
+load-test/run-phase2.sh <algo> 3 2.0 5000   # recreates the stack, seeds, runs k6, prints the §10.7 columns
+mvn test -pl rate-limiter-service -Dtest=RedisMemoryTest -Dredismem=<algo>   # §10.6
+chaos/redis-down.sh [algo] [rate]            # §10.9: pause Redis 30 s under load
+chaos/instance-down.sh [algo] [rate]         # §10.9: kill one of three gateways under load
+chaos/redis-restart.sh [algo]                # §10.9: restart Redis (no persistence)
 ```
 
 Read decision latency and decisions/s from Prometheus (`localhost:9090`):

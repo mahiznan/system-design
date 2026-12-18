@@ -2,8 +2,8 @@ package com.systemdesign.ratelimiter.ratelimit.leakybucket;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
+import com.systemdesign.ratelimiter.ratelimit.ConditionalOnLimiter;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * leak = elapsedMillis * limit, capacity = limit * 60,000.
  */
 @Component
-@ConditionalOnProperty(name = "ratelimiter.algorithm", havingValue = "leaky-bucket")
+@ConditionalOnLimiter(store = "memory", algorithm = "leaky-bucket")
 public class LeakyBucketRateLimiter implements RateLimiter {
 
     private static final long MINUTE_MILLIS = 60_000;

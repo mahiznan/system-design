@@ -1,6 +1,6 @@
 package com.systemdesign.ratelimiter.gateway;
 
-import com.systemdesign.ratelimiter.ApiKeyRegistry;
+import com.systemdesign.ratelimiter.TierLookup;
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
@@ -38,16 +38,16 @@ public class GatewayController {
     private static final List<String> SKIP_RESPONSE_HEADERS =
             List.of("Transfer-Encoding", "Content-Length", "Connection", "Keep-Alive");
 
-    private final ApiKeyRegistry apiKeyRegistry;
+    private final TierLookup tierLookup;
     private final RateLimiter rateLimiter;
     private final MeterRegistry meterRegistry;
     private final RestClient restClient;
 
-    public GatewayController(ApiKeyRegistry apiKeyRegistry,
+    public GatewayController(TierLookup tierLookup,
                               RateLimiter rateLimiter,
                               MeterRegistry meterRegistry,
                               @Value("${ratelimiter.backend-base-url}") String backendBaseUrl) {
-        this.apiKeyRegistry = apiKeyRegistry;
+        this.tierLookup = tierLookup;
         this.rateLimiter = rateLimiter;
         this.meterRegistry = meterRegistry;
         this.restClient = RestClient.builder().baseUrl(backendBaseUrl).build();
@@ -61,7 +61,7 @@ public class GatewayController {
                     .body("Missing X-API-Key header".getBytes(StandardCharsets.UTF_8));
         }
 
-        Optional<Tier> tierOpt = apiKeyRegistry.tierFor(apiKey);
+        Optional<Tier> tierOpt = tierLookup.tierFor(apiKey);
         if (tierOpt.isEmpty()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body("Unknown API key".getBytes(StandardCharsets.UTF_8));

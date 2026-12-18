@@ -2,8 +2,8 @@ package com.systemdesign.ratelimiter.ratelimit.tokenbucket;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
+import com.systemdesign.ratelimiter.ratelimit.ConditionalOnLimiter;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Everything is an integer, so no refill is ever lost to rounding.
  */
 @Component
-@ConditionalOnProperty(name = "ratelimiter.algorithm", havingValue = "token-bucket")
+@ConditionalOnLimiter(store = "memory", algorithm = "token-bucket")
 public class TokenBucketRateLimiter implements RateLimiter {
 
     private static final long MINUTE_MILLIS = 60_000;

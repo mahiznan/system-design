@@ -161,7 +161,7 @@ NN-problem-slug/
 ## Progress Tracker
 
 ### Tier 1 — Foundations (single node)
-- [ ] 01 — Rate Limiter
+- [x] 01 — Rate Limiter
 - [ ] 02 — URL Shortener
 - [ ] 03 — Embedded Key-Value Store
 

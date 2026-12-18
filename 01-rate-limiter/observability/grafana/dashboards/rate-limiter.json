@@ -44,6 +44,25 @@
       "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
       "targets": [ { "refId": "A", "legendFormat": "{{key}} {{result}}",
         "expr": "sum by (key, result) (rate(ratelimiter_requests_total[30s]))" } ]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Requests/sec per gateway instance (load balancing)",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [ { "refId": "A", "legendFormat": "{{instance}}",
+        "expr": "sum by (instance) (rate(ratelimiter_decision_latency_seconds_count[30s]))" } ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Redis errors/sec (each one is a request that failed OPEN)",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": { "defaults": { "unit": "ops",
+        "custom": { "thresholdsStyle": { "mode": "line" } },
+        "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } },
+        "overrides": [] },
+      "targets": [ { "refId": "A", "legendFormat": "{{algorithm}} {{instance}}",
+        "expr": "sum by (algorithm, instance) (rate(ratelimiter_redis_errors_total[30s]))" } ]
     }
   ]
 }

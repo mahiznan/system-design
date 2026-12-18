@@ -2,8 +2,8 @@ package com.systemdesign.ratelimiter.ratelimit.slidingwindowcounter;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
+import com.systemdesign.ratelimiter.ratelimit.ConditionalOnLimiter;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * there is no floating-point rounding at the decision boundary.
  */
 @Component
-@ConditionalOnProperty(name = "ratelimiter.algorithm", havingValue = "sliding-window-counter")
+@ConditionalOnLimiter(store = "memory", algorithm = "sliding-window-counter")
 public class SlidingWindowCounterRateLimiter implements RateLimiter {
 
     private static final long W = 60_000;   // window length in ms; also the scale of "usage" below

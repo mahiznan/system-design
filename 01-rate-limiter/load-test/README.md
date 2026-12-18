@@ -19,5 +19,20 @@ same JVM warm sustained ~4,250 (see `SOLUTION.md`). Decision latency (NFR2) is r
 server-side from Prometheus, not from k6, because k6's `http_req_duration` includes the
 backend call.
 
+## Phase 2 (Redis, several instances)
+
+```bash
+load-test/run-phase2.sh <algorithm> [instances=3] [gateway_cpus=2.0] [rate=5000]
+```
+
+Recreates the stack in Redis mode with the 1,000-key file seeded into Redis, runs `capacity.js`
+through nginx, and prints decisions/s, decision p50/p99/mean, Redis errors, GC pause time,
+`evalsha` µs per call, k6 dropped iterations and `docker stats`, all over the **last 45 s of the
+steady stage**. A run takes ~4 minutes. Results: `SOLUTION.md` §10.7.
+
+Two things to know before trusting a number: percentiles at 5,000 req/s vary a lot between
+identical runs on a laptop (repeat a configuration before comparing algorithms), and k6's own
+`http_req_duration` includes the cold-JVM ramp, so use the Prometheus figures for latency.
+
 The images must be rebuilt (`./build-local.sh`) after adding an algorithm, or selecting it
 fails at startup with no `RateLimiter` bean.

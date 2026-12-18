@@ -2,8 +2,8 @@ package com.systemdesign.ratelimiter.ratelimit.fixedwindow;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.Decision;
+import com.systemdesign.ratelimiter.ratelimit.ConditionalOnLimiter;
 import com.systemdesign.ratelimiter.ratelimit.RateLimiter;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * that straddles a window boundary.
  */
 @Component
-@ConditionalOnProperty(name = "ratelimiter.algorithm", havingValue = "fixed-window")
+@ConditionalOnLimiter(store = "memory", algorithm = "fixed-window")
 public class FixedWindowCounterRateLimiter implements RateLimiter {
 
     private static final long WINDOW_MILLIS = 60_000;

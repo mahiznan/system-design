@@ -4,20 +4,33 @@ server:
 ratelimiter:
   # fixed-window | sliding-window-log | sliding-window-counter | token-bucket | leaky-bucket
   algorithm: token-bucket
+  # memory | redis. redis shares counters and the key->tier mapping across instances (phase 2).
+  store: memory
+  tiers:
+    resync-interval: 30s
   api-keys-config-path: config/api-keys.yaml
   backend-base-url: http://localhost:8081
 
+spring:
+  data:
+    redis:
+      timeout: 50ms        # a hung Redis must cost a request at most this, then the limiter fails open
+
 management:
+  health:
+    redis:
+      enabled: false       # an unreachable Redis fails open; it must not take the gateway out of rotation
   endpoints:
     web:
       exposure:
         include: prometheus,health
   metrics:
     distribution:
-      # Publish buckets so Prometheus can compute p99 (NFR2); 5ms is an explicit bucket edge.
+      # Publish buckets so Prometheus can compute p99 (NFR2); 5ms is an explicit bucket edge. The sub-ms
+      # edges matter in Redis mode, where the decision includes a network round trip (~0.2-0.5 ms).
       percentiles-histogram:
         "[ratelimiter.decision.latency]": true
       slo:
-        "[ratelimiter.decision.latency]": 1ms,2ms,5ms,10ms,25ms
+        "[ratelimiter.decision.latency]": 250us,500us,1ms,2ms,5ms,10ms,25ms
     tags:
       application: rate-limiter-service
