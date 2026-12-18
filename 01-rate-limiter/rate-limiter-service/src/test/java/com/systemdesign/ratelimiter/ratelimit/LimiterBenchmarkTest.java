@@ -2,6 +2,7 @@ package com.systemdesign.ratelimiter.ratelimit;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.fixedwindow.FixedWindowCounterRateLimiter;
+import com.systemdesign.ratelimiter.ratelimit.slidingwindowcounter.SlidingWindowCounterRateLimiter;
 import com.systemdesign.ratelimiter.ratelimit.slidingwindowlog.SlidingWindowLogRateLimiter;
 import com.systemdesign.ratelimiter.ratelimit.tokenbucket.TokenBucketRateLimiter;
 import org.junit.jupiter.api.Test;
@@ -14,10 +15,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Isolates checkLimit() from Tomcat, proxying and metrics. Not a unit test: it only runs with
- *   mvn test -pl rate-limiter-service -Dtest=LimiterBenchmarkTest -Dbench=fixed-window|token-bucket|sliding-window-log
+ *   mvn test -pl rate-limiter-service -Dtest=LimiterBenchmarkTest -Dbench=fixed-window|token-bucket|sliding-window-log|sliding-window-counter
  * A hand-rolled harness, not JMH: treat the numbers as order-of-magnitude, not as precise.
  */
-@EnabledIfSystemProperty(named = "bench", matches = "fixed-window|token-bucket|sliding-window-log")
+@EnabledIfSystemProperty(named = "bench", matches = "fixed-window|token-bucket|sliding-window-log|sliding-window-counter")
 class LimiterBenchmarkTest {
 
     private static final int KEYS = 1000;
@@ -33,7 +34,8 @@ class LimiterBenchmarkTest {
         RateLimiter limiter = switch (algo) {
             case "fixed-window" -> new FixedWindowCounterRateLimiter(clock);
             case "token-bucket" -> new TokenBucketRateLimiter(clock);
-            default -> new SlidingWindowLogRateLimiter(clock);
+            case "sliding-window-log" -> new SlidingWindowLogRateLimiter(clock);
+            default -> new SlidingWindowCounterRateLimiter(clock);
         };
 
         String[] keys = new String[KEYS];

@@ -2,6 +2,7 @@ package com.systemdesign.ratelimiter.ratelimit;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.fixedwindow.FixedWindowCounterRateLimiter;
+import com.systemdesign.ratelimiter.ratelimit.slidingwindowcounter.SlidingWindowCounterRateLimiter;
 import com.systemdesign.ratelimiter.ratelimit.slidingwindowlog.SlidingWindowLogRateLimiter;
 import com.systemdesign.ratelimiter.ratelimit.tokenbucket.TokenBucketRateLimiter;
 import org.junit.jupiter.api.Test;
@@ -12,10 +13,10 @@ import java.time.Instant;
 /**
  * Worst-case state size (DESIGN.md section 1): 1,000 keys (700 Free / 200 Standard / 100 Premium),
  * every key driven right up to its own limit inside one window. Opt-in:
- *   mvn test -pl rate-limiter-service -Dtest=LimiterMemoryTest -Dmem=fixed-window|token-bucket|sliding-window-log
+ *   mvn test -pl rate-limiter-service -Dtest=LimiterMemoryTest -Dmem=fixed-window|token-bucket|sliding-window-log|sliding-window-counter
  * Heap-delta measurement after forced GCs: good to roughly +/- 10%, not byte-exact.
  */
-@EnabledIfSystemProperty(named = "mem", matches = "fixed-window|token-bucket|sliding-window-log")
+@EnabledIfSystemProperty(named = "mem", matches = "fixed-window|token-bucket|sliding-window-log|sliding-window-counter")
 class LimiterMemoryTest {
 
     @Test
@@ -33,7 +34,8 @@ class LimiterMemoryTest {
         RateLimiter limiter = switch (algo) {
             case "fixed-window" -> new FixedWindowCounterRateLimiter(clock);
             case "token-bucket" -> new TokenBucketRateLimiter(clock);
-            default -> new SlidingWindowLogRateLimiter(clock);
+            case "sliding-window-log" -> new SlidingWindowLogRateLimiter(clock);
+            default -> new SlidingWindowCounterRateLimiter(clock);
         };
         long calls = 0;
         for (int i = 0; i < 1000; i++) {
