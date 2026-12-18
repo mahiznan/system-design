@@ -2,6 +2,7 @@ package com.systemdesign.ratelimiter.ratelimit;
 
 import com.systemdesign.ratelimiter.Tier;
 import com.systemdesign.ratelimiter.ratelimit.fixedwindow.FixedWindowCounterRateLimiter;
+import com.systemdesign.ratelimiter.ratelimit.slidingwindowlog.SlidingWindowLogRateLimiter;
 import com.systemdesign.ratelimiter.ratelimit.tokenbucket.TokenBucketRateLimiter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -13,10 +14,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Isolates checkLimit() from Tomcat, proxying and metrics. Not a unit test: it only runs with
- *   mvn test -pl rate-limiter-service -Dtest=LimiterBenchmarkTest -Dbench=fixed-window|token-bucket
+ *   mvn test -pl rate-limiter-service -Dtest=LimiterBenchmarkTest -Dbench=fixed-window|token-bucket|sliding-window-log
  * A hand-rolled harness, not JMH: treat the numbers as order-of-magnitude, not as precise.
  */
-@EnabledIfSystemProperty(named = "bench", matches = "fixed-window|token-bucket")
+@EnabledIfSystemProperty(named = "bench", matches = "fixed-window|token-bucket|sliding-window-log")
 class LimiterBenchmarkTest {
 
     private static final int KEYS = 1000;
@@ -29,9 +30,11 @@ class LimiterBenchmarkTest {
         // only the reject path would be measured. A sped-up clock keeps quotas refilling so both
         // paths run. SCALE ~ 12,000 maps ~60k real calls/key/s onto ~5 virtual req/s per key (NFR1).
         Clock clock = new SpedUpClock(Long.getLong("bench.scale", 12_000));
-        RateLimiter limiter = algo.equals("fixed-window")
-                ? new FixedWindowCounterRateLimiter(clock)
-                : new TokenBucketRateLimiter(clock);
+        RateLimiter limiter = switch (algo) {
+            case "fixed-window" -> new FixedWindowCounterRateLimiter(clock);
+            case "token-bucket" -> new TokenBucketRateLimiter(clock);
+            default -> new SlidingWindowLogRateLimiter(clock);
+        };
 
         String[] keys = new String[KEYS];
         Tier[] tiers = new Tier[KEYS];
