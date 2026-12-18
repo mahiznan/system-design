@@ -25,7 +25,7 @@ That vague ask was refined into the requirements below through discussion.
 - **FR5.** The rate limiter is a **standalone service in front of** the API
   (gateway-style), not a library embedded in each service.
 - **FR6.** A minimal stub "echo" backend is built and proxied to on allowed
-  requests, so the whole system is demoable end-to-end (curl it, watch 200s
+  requests, so the whole system is demoable end-to-end (`http` it, watch 200s
   turn into 429s).
 - **FR7.** API key → tier mapping is updatable **without restarting the
   service**:
