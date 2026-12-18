@@ -11,13 +11,15 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Minimal stub backend (PROBLEM.md FR6) proxied to by the rate limiter on allowed requests. */
+/**
+ * Minimal stub backend (PROBLEM.md FR6) proxied to by the rate limiter on allowed requests.
+ */
 @RestController
 public class EchoController {
 
     @RequestMapping("/**")
     public ResponseEntity<Map<String, Object>> echo(HttpServletRequest request,
-                                                      @RequestBody(required = false) String body) {
+                                                    @RequestBody(required = false) String body) {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("method", request.getMethod());
         response.put("path", request.getRequestURI());
