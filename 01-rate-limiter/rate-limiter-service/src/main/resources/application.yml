@@ -13,5 +13,11 @@ management:
       exposure:
         include: prometheus,health
   metrics:
+    distribution:
+      # Publish buckets so Prometheus can compute p99 (NFR2); 5ms is an explicit bucket edge.
+      percentiles-histogram:
+        "[ratelimiter.decision.latency]": true
+      slo:
+        "[ratelimiter.decision.latency]": 1ms,2ms,5ms,10ms,25ms
     tags:
       application: rate-limiter-service

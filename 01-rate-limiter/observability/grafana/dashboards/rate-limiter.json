@@ -1,0 +1,49 @@
+{
+  "uid": "rate-limiter",
+  "title": "Rate Limiter",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-10m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Requests/sec by result and tier",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [ { "refId": "A", "legendFormat": "{{tier}} {{result}}",
+        "expr": "sum by (tier, result) (rate(ratelimiter_requests_total[30s]))" } ]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Rejection ratio by tier",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "targets": [ { "refId": "A", "legendFormat": "{{tier}}",
+        "expr": "sum by (tier) (rate(ratelimiter_requests_total{result=\"rejected\"}[30s])) / sum by (tier) (rate(ratelimiter_requests_total[30s]))" } ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Decision latency p50 / p99 (NFR2: p99 < 5ms)",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": { "defaults": { "unit": "s",
+        "custom": { "thresholdsStyle": { "mode": "line" } },
+        "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 0.005 } ] } },
+        "overrides": [] },
+      "targets": [
+        { "refId": "A", "legendFormat": "p99",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(ratelimiter_decision_latency_seconds_bucket[1m])))" },
+        { "refId": "B", "legendFormat": "p50",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(ratelimiter_decision_latency_seconds_bucket[1m])))" }
+      ]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Requests/sec per API key",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [ { "refId": "A", "legendFormat": "{{key}} {{result}}",
+        "expr": "sum by (key, result) (rate(ratelimiter_requests_total[30s]))" } ]
+    }
+  ]
+}
