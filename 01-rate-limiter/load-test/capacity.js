@@ -24,7 +24,8 @@ export const options = {
       preAllocatedVUs: 300, maxVUs: 1500,
       stages: [
         { target: RATE, duration: '15s' },  // ramp
-        { target: RATE, duration: '60s' },  // steady: this is the window we measure
+        { target: RATE, duration: '45s' },  // warm-up: let the JIT compile the hot paths (not measured)
+        { target: RATE, duration: '60s' },  // steady: measure the last 45s of this
       ],
     },
   },
