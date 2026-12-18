@@ -40,19 +40,61 @@ public class ApiKeyRegistry {
         return Optional.ofNullable(keyToTier.get(apiKey));
     }
 
-    private void reload() {
+    /**
+     * Replaces the live mapping with the file's content, or changes nothing. The file is parsed and
+     * validated completely first; any problem (unreadable, malformed YAML, unknown tier, wrong
+     * shape) keeps the previous mapping and logs why. This must never throw: it runs on the watcher
+     * thread, and an unchecked exception there would end hot reload silently (FR7).
+     *
+     * Applied all-or-nothing on purpose: skipping just the bad entry would quietly lock a client
+     * out or leave it on a stale tier.
+     */
+    void reload() {
         try (InputStream in = Files.newInputStream(configPath)) {
-            Yaml yaml = new Yaml();
-            Map<String, String> raw = yaml.load(in);
-            Map<String, Tier> parsed = new HashMap<>();
-            if (raw != null) {
-                raw.forEach((key, tierName) -> parsed.put(key, Tier.valueOf(tierName.trim().toUpperCase())));
-            }
+            Map<String, Tier> parsed = parse(new Yaml().load(in));
             this.keyToTier = Map.copyOf(parsed);
             log.info("Loaded {} API key mappings from {}", parsed.size(), configPath);
         } catch (IOException e) {
-            log.error("Failed to load API key config from {}", configPath, e);
+            log.error("Failed to read API key config {}; keeping the previous {} mappings",
+                    configPath, keyToTier.size(), e);
+        } catch (RuntimeException e) {   // YAMLException, IllegalArgumentException: the file is invalid
+            log.error("Rejected API key config {}; keeping the previous {} mappings: {}",
+                    configPath, keyToTier.size(), e.getMessage());
         }
+    }
+
+    private static Map<String, Tier> parse(Object root) {
+        Map<String, Tier> parsed = new HashMap<>();
+        if (root == null) {                       // an empty file is an empty mapping
+            return parsed;
+        }
+        if (!(root instanceof Map<?, ?> entries)) {
+            throw new IllegalArgumentException("top level must be a mapping of key: tier, not a "
+                    + root.getClass().getSimpleName());
+        }
+        for (Map.Entry<?, ?> entry : entries.entrySet()) {
+            // Keys are secrets, so errors show only a prefix. Quoting matters: YAML reads an unquoted
+            // 12345 as an Integer (and 0123 as octal), which would silently never match a header.
+            if (!(entry.getKey() instanceof String key)) {
+                throw new IllegalArgumentException("API key " + entry.getKey()
+                        + " is not a string; quote it in the YAML");
+            }
+            if (!(entry.getValue() instanceof String tierName)) {
+                throw new IllegalArgumentException("entry " + masked(key) + " needs a tier name, found "
+                        + entry.getValue());
+            }
+            try {
+                parsed.put(key, Tier.valueOf(tierName.trim().toUpperCase()));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("entry " + masked(key) + " has unknown tier '"
+                        + tierName + "' (expected FREE, STANDARD or PREMIUM)");
+            }
+        }
+        return parsed;
+    }
+
+    private static String masked(String key) {
+        return key.length() <= 4 ? "****" : key.substring(0, 4) + "...";
     }
 
     private void startWatching() {

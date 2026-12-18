@@ -514,7 +514,7 @@ Caveats, stated plainly:
 
 ## 8. Correctness evidence
 
-70 tests run, 2 opt-in (benchmark and memory) skipped, all green.
+80 tests run, 2 opt-in (benchmark and memory) skipped, all green.
 
 | Suite | Tests | What it pins |
 |---|---|---|
@@ -523,6 +523,7 @@ Caveats, stated plainly:
 | Sliding Window Log | 14 | exact expiry, growth, rejected not logged, 200k-step reference-model equivalence |
 | Sliding Window Counter | 16 | hand-computed estimates and `Retry-After`, accuracy vs the exact log, the 1.5× over-admission |
 | Leaky Bucket | 15 | leak, downgrade, 200k-step equivalence with Token Bucket |
+| Key registry (hot reload) | 10 | a bad edit (unknown tier, malformed YAML, missing tier, numeric key, list root, missing file) keeps the previous mapping, one bad entry rejects the whole file, a later good edit is applied |
 | Gateway | 1 | backend framing headers are not relayed (the `Transfer-Encoding` bug) |
 | Context | 1 | the application context loads |
 
@@ -534,8 +535,13 @@ errors) before implementing was the working method.
 
 ## 9. Known limitations and open items
 
-1. `ApiKeyRegistry.reload()` catches only `IOException`; a typo such as `FREEE` throws an unchecked
-   exception that kills the watcher thread and silently stops hot reload.
+1. ~~`ApiKeyRegistry.reload()` caught only `IOException`, so a typo such as `FREEE` killed the
+   watcher thread and silently stopped hot reload.~~ **Fixed.** The file is now validated in full
+   first; any problem keeps the previous mapping, logs why (keys masked to a 4-character prefix),
+   and the next good edit applies. Still open around it: an editor that truncates before writing
+   can briefly present an empty file, which is treated as a valid empty mapping and would reject
+   every key until the write completes; and a bad file at *startup* leaves an empty mapping
+   (every request `401`) instead of failing fast.
 2. No connect or read timeouts on the backend call; a slow backend ties up gateway threads.
 3. `RestClient.uri(String)` double-encodes the request URL.
 4. Raw API keys are a Prometheus label (§7).
@@ -562,7 +568,7 @@ This section and the failure-modes analysis will be written when phase 2 is comp
 
 ```bash
 ./build-local.sh                      # jars + images (REQUIRED after adding an algorithm)
-mvn test                              # 72 tests (2 opt-in benchmark/memory tests skipped)
+mvn test                              # 82 tests (2 opt-in benchmark/memory tests skipped)
 
 # isolated decision benchmark / memory (algo = fixed-window | token-bucket | leaky-bucket |
 #                                       sliding-window-log | sliding-window-counter)
